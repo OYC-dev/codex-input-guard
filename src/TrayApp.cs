@@ -11,6 +11,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Icon idle = GuardIcon.Create(false), active = GuardIcon.Create(true);
     private readonly NotifyIcon tray = new();
     private readonly ContextMenuStrip menu = new();
+    private readonly SleepMenuItem preventSleep;
     private readonly ToolStripMenuItem toggle = new(), trial = new("15초 차단 시험"), settings = new("비밀번호 설정"),
         quit = new("종료");
     private readonly System.Windows.Forms.Timer arm = new() { Interval = 50 };
@@ -25,7 +26,12 @@ internal sealed class TrayApp : ApplicationContext
         trial.Click += (_, _) => RequestLock(true);
         settings.Click += (_, _) => Configure();
         quit.Click += (_, _) => { if (!guard.Active && form == null) ExitThread(); };
-        menu.Items.AddRange(new ToolStripItem[] { toggle, trial, new ToolStripSeparator(), settings, quit });
+        tray.Icon = idle;
+        tray.Visible = true;
+        string preferences = Path.Combine(Path.GetDirectoryName(Credential.Location)!, "preferences.json");
+        preventSleep = new SleepMenuItem(preferences, Notify);
+        menu.Items.AddRange(new ToolStripItem[] { toggle, trial, new ToolStripSeparator(),
+            preventSleep, settings, new ToolStripSeparator(), quit });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Toggle();
         guard.LockRequested += () => RequestLock(false);
@@ -41,7 +47,6 @@ internal sealed class TrayApp : ApplicationContext
         };
         arm.Tick += (_, _) => TryStart();
         RefreshMenu();
-        tray.Visible = true;
         Application.Idle += FirstRun;
     }
 
@@ -73,12 +78,16 @@ internal sealed class TrayApp : ApplicationContext
         toggle.Text = locked ? "비밀번호로 해제…" : "입력 차단";
         toggle.ShortcutKeyDisplayString = locked || guard.ShortcutAvailable ? Hotkey : "";
         toggle.Enabled = ready || locked;
-        trial.Enabled = settings.Enabled = quit.Enabled = !locked && ready;
+        trial.Enabled = preventSleep.Enabled = settings.Enabled = quit.Enabled = !locked && ready;
         settings.Text = credential == null ? "비밀번호 설정…" : "비밀번호 변경…";
         tray.Icon = locked ? active : idle;
         string state = testing && locked ? "15초 시험 중" : locked ? "입력 차단 중" : "대기 중";
+        if (locked) state += " · " + SleepStatus();
         tray.Text = $"{Title} · {state}\n{Hotkey}   |   복구 Win + L";
     }
+
+    private string SleepStatus() => !preventSleep.Checked ? "절전 방지 꺼짐"
+        : guard.SleepPreventionRequested ? "절전 방지 켜짐" : "절전 방지 요청 실패";
 
     private bool LoadCredential()
     {
@@ -181,10 +190,10 @@ internal sealed class TrayApp : ApplicationContext
         arm.Stop();
         try
         {
-            guard.Start(testing);
+            guard.Start(testing, preventSleep: preventSleep.Checked);
             RefreshMenu();
             Notify((testing ? "15초 동안 시험합니다." : "입력을 차단했습니다.") +
-                   $"\n해제 {Hotkey}  ·  비상 복구 Win + L");
+                   $"  {SleepStatus()}\n해제 {Hotkey}  ·  비상 복구 Win + L");
         }
         catch (Win32Exception error)
         {

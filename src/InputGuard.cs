@@ -9,10 +9,12 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     private readonly Native.HookProc keyboardProc, mouseProc;
     private readonly System.Windows.Forms.Timer expiry = new() { Interval = 15_000 };
     private InputPolicy policy = new();
+    private SleepRequest? sleepRequest;
     private nint keyboard, mouse, scope;
     private bool subscribed, registered, disposed;
     private int generation;
     internal bool Active { get; private set; }
+    internal bool SleepPreventionRequested => sleepRequest != null;
     internal bool ShortcutAvailable => registered;
     internal nint DialogHandle { get; set; }
     internal nint PasswordHandle { get; set; }
@@ -48,7 +50,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
         return false;
     }
 
-    internal void Start(bool trial, nint foregroundOnly = 0)
+    internal void Start(bool trial, nint foregroundOnly = 0, bool preventSleep = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (Active) return;
@@ -64,6 +66,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
             if (keyboard == 0) throw new Win32Exception();
             mouse = Native.SetWindowsHookExW(Native.MouseHook, mouseProc, module, 0);
             if (mouse == 0) throw new Win32Exception();
+            if (preventSleep) sleepRequest = SleepRequest.TryCreate();
             Unregister();
             Active = true;
             if (trial) expiry.Start();
@@ -156,6 +159,8 @@ internal sealed class InputGuard : NativeWindow, IDisposable
         if (mouse != 0) Native.UnhookWindowsHookEx(mouse);
         if (keyboard != 0) Native.UnhookWindowsHookEx(keyboard);
         mouse = keyboard = 0;
+        sleepRequest?.Dispose();
+        sleepRequest = null;
         if (subscribed) Native.WTSUnRegisterSessionNotification(Handle);
         subscribed = false;
     }

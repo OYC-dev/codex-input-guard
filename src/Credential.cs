@@ -31,22 +31,7 @@ internal sealed record Credential(byte[] Salt, byte[] Hash, int Iterations)
         finally { CryptographicOperations.ZeroMemory(computed); }
     }
 
-    internal void Save(string path)
-    {
-        string directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        var temporary = Path.Combine(directory, Path.GetRandomFileName());
-        try
-        {
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(file, this);
-                file.Flush(true);
-            }
-            File.Move(temporary, path, true);
-        }
-        finally { File.Delete(temporary); }
-    }
+    internal void Save(string path) => LocalJson.Save(path, this);
 
     internal static Credential Read(string path)
     {
