@@ -17,6 +17,28 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (args is ["--probe"]) { Application.Run(new Probe()); return; }
+        if (args is ["--focus"])
+        {
+            // Empty test form only. Do not load any saved credential, send input or install hooks.
+            using var dialog = new PasswordForm(true, false) { ShowInTaskbar = false, Opacity = 0 };
+            var field = dialog.Controls.OfType<TextBox>().Single();
+            dialog.ActiveControl = dialog.Controls.OfType<Button>().First();
+            dialog.Show();
+            Application.DoEvents();
+            Check(dialog.ActiveControl == field, "opening the unlock form restores its password control");
+            dialog.ActiveControl = dialog.Controls.OfType<Button>().Last();
+            Check(!dialog.PasswordFocused, "focus on a button never authorizes password typing");
+            dialog.RefocusPassword();
+            Check(dialog.ActiveControl == field, "repeating shortcut selects password control again");
+            Check(dialog.UnlockField == field.Handle, "target is the live password control");
+            if (Native.GetForegroundWindow() == dialog.Handle)
+                Check(dialog.PasswordFocused, "foreground prompt is ready for keyboard input");
+            else
+                Check(!dialog.PasswordFocused, "inactive prompt still rejects keys");
+            dialog.Hide();
+            Check(dialog.UnlockField == 0 && !dialog.PasswordFocused, "hidden prompt cannot receive local input");
+            return;
+        }
         if (args is ["--expiry"])
         {
             using var target = new Form();
@@ -27,11 +49,12 @@ internal static class Program
             guard.Stopped += _ => loop.ExitThread();
             long start = Environment.TickCount64;
             guard.Start(true, target.Handle);
-            Check(guard.Active && guard.SleepPreventionRequested, "trial power request acquired");
+            Check(guard.Active && guard.SleepPreventionRequested && guard.DisplayRequested, "trial power requests acquired");
             timeout.Start();
             Application.Run(loop);
-            Check(Environment.TickCount64 - start >= 14_500 && !guard.Active && !guard.SleepPreventionRequested,
-                "trial timer released input hooks and power request");
+            Check(Environment.TickCount64 - start >= 14_500 && !guard.Active &&
+                !guard.SleepPreventionRequested && !guard.DisplayRequested,
+                "trial timer released input hooks and both power requests");
             return;
         }
 
@@ -40,8 +63,17 @@ internal static class Program
             => filter.Key(key, up, flags, focused);
         Check(Key(Keys.A) == Decision.Block && Key(Keys.A, true) == Decision.Block, "local key down/up");
         Check(Key(Keys.A, flags: 16) == Decision.Pass && Key(Keys.A, true, 18) == Decision.Pass, "injected keys");
-        Check(InputPolicy.Mouse(0) == Decision.Block && InputPolicy.Mouse(1) == Decision.Pass &&
-              InputPolicy.Mouse(3) == Decision.Pass, "mouse flags");
+        Check(filter.Mouse(0) == Decision.Block && filter.Mouse(1) == Decision.Pass &&
+              filter.Mouse(3) == Decision.Pass, "mouse flags");
+        Check(filter.Mouse(0, 0x200, needsFocus: true) == Decision.Pass &&
+              filter.Mouse(0, 0x200) == Decision.Block, "mouse can move only to recover prompt focus");
+        Check(filter.Mouse(0, 0x201, needsFocus: true) == Decision.Block &&
+              filter.Mouse(0, 0x204, true, true) == Decision.Block &&
+              filter.Mouse(0, 0x20A, true, true) == Decision.Block, "block background clicks, right click and wheel");
+        Check(filter.Mouse(0, 0x201, true, true) == Decision.Pass &&
+              filter.Mouse(0, 0x202, false, true) == Decision.Pass, "password field accepts one focus click");
+        Check(filter.Mouse(0, 0x202, false, true) == Decision.Block &&
+              filter.Mouse(0, 0x201, false, true) == Decision.Block, "no stray click after focus recovery");
         Key(Keys.LControlKey, flags: 16);
         Key(Keys.LMenu);
         Check(Key(Keys.F9) == Decision.Block, "injected modifier cannot open prompt");
@@ -61,6 +93,15 @@ internal static class Program
         Check(Key(Keys.L) == Decision.LockWindows, "emergency lock");
         Key(Keys.LWin, true);
         Check(Key(Keys.L) == Decision.Block, "reset win modifier");
+
+        // No Ctrl-up event arrives after opening the prompt.
+        Key(Keys.LControlKey);
+        Key(Keys.LMenu);
+        Check(Key(Keys.F9) == Decision.Prompt, "open prompt for missing key-up case");
+        Key(Keys.F9, true);
+        Key(Keys.LMenu, true);
+        Check(Key(Keys.A) == Decision.Block, "no password key reaches another app");
+        Check(Key(Keys.A, focused: true) == Decision.Pass, "shortcut state cannot strand the password field");
 
         string folder = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         var path = Path.Combine(folder, "settings.json");
@@ -96,20 +137,32 @@ internal static class Program
         {
             int warnings = 0;
             void Warn(string _) => ++warnings;
-            using var option = new SleepMenuItem(powerPath, Warn);
-            Check(option.Checked && !File.Exists(powerPath), "upgrading to 1.1 defaults to on without writing files");
-            option.PerformClick();
-            using var restarted = new SleepMenuItem(powerPath, Warn);
-            Check(!option.Checked && !restarted.Checked, "tray switch persists off");
-            restarted.PerformClick();
-            using var enabled = new SleepMenuItem(powerPath, Warn);
-            Check(enabled.Checked && !File.Exists(path) && warnings == 0, "tray switch persists on without touching credentials");
+            using var option = new PowerOptions(powerPath, Warn);
+            Check(option.Sleep.Checked && option.Display.Checked && !File.Exists(powerPath), "power defaults without writing files");
+            option.Sleep.PerformClick();
+            using var restarted = new PowerOptions(powerPath, Warn);
+            Check(!option.Sleep.Checked && !restarted.Sleep.Checked && restarted.Display.Checked, "tray switch persists off");
+            restarted.Sleep.PerformClick();
+            using var enabled = new PowerOptions(powerPath, Warn);
+            Check(enabled.Sleep.Checked && !File.Exists(path) && warnings == 0, "tray switch persists on without touching credentials");
             File.WriteAllText(powerPath, "{");
-            using var recovered = new SleepMenuItem(powerPath, Warn);
-            Check(recovered.Checked && warnings == 1, "invalid preferences use default and warn");
-            using var unwritable = new SleepMenuItem(Path.Combine(powerPath, "test.json"), Warn);
-            unwritable.PerformClick();
-            Check(unwritable.Checked && warnings == 2, "failed save retains previous setting");
+            using var recovered = new PowerOptions(powerPath, Warn);
+            Check(recovered.Sleep.Checked && recovered.Display.Checked && warnings == 1, "invalid preferences use default and warn");
+            using var unwritable = new PowerOptions(Path.Combine(powerPath, "test.json"), Warn);
+            unwritable.Display.PerformClick();
+            Check(unwritable.Display.Checked && warnings == 2, "failed save retains previous setting");
+            File.WriteAllText(powerPath, """{"PreventSleep":true,"PreventDisplayOff":false}""");
+            using var separate = new PowerOptions(powerPath, Warn);
+            separate.Sleep.PerformClick();
+            using var bothOff = new PowerOptions(powerPath, Warn);
+            Check(!bothOff.Display.Checked && !bothOff.Sleep.Checked,
+                "sleep switch preserves the separate display preference");
+            File.WriteAllText(powerPath, """{"PreventSleep":false}""");
+            using var upgraded = new PowerOptions(powerPath, Warn);
+            Check(!upgraded.Sleep.Checked && upgraded.Display.Checked, "1.1 upgrade preserves sleep preference");
+            upgraded.Display.PerformClick();
+            using var reloaded = new PowerOptions(powerPath, Warn);
+            Check(!reloaded.Display.Checked && !reloaded.Sleep.Checked, "display switch persists independently");
         }
         finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
 
@@ -121,19 +174,23 @@ internal static class Program
         using (var guard = new InputGuard())
         {
             using var target = new Form();
-            Check(!guard.SleepPreventionRequested, "idle tray has no power request");
-            guard.Start(false, target.Handle, preventSleep: false);
-            Check(guard.Active && !guard.SleepPreventionRequested, "guard works without sleep prevention");
+            Check(!guard.SleepPreventionRequested && !guard.DisplayRequested, "idle tray has no power request");
+            guard.Start(false, target.Handle, preventSleep: false, preventDisplayOff: false);
+            Check(guard.Active && !guard.SleepPreventionRequested && !guard.DisplayRequested, "both options disabled");
             guard.Stop("off");
-            guard.Start(false, target.Handle, preventSleep: true);
+            guard.Start(false, target.Handle, preventSleep: false, preventDisplayOff: true);
+            Check(guard.DisplayRequested && !guard.SleepPreventionRequested, "Windows accepted display-only request");
+            guard.Stop("display only");
+            Check(!guard.DisplayRequested, "display request released at unlock");
+            guard.Start(false, target.Handle, preventSleep: true, preventDisplayOff: false);
             Check(guard.Active, "scoped keyboard and mouse hooks installed");
-            Check(guard.SleepPreventionRequested, "Windows accepted the system power request");
+            Check(guard.SleepPreventionRequested && !guard.DisplayRequested, "Windows accepted system-only request");
             guard.Stop("cleanup");
             Check(!guard.Active && !guard.SleepPreventionRequested, "hooks and power request released");
             guard.Start(true, target.Handle);
-            Check(guard.SleepPreventionRequested, "trial requests system power");
+            Check(guard.SleepPreventionRequested && guard.DisplayRequested, "trial requests system and display power");
             guard.Dispose();
-            Check(!guard.Active && !guard.SleepPreventionRequested, "cleanup after disposal");
+            Check(!guard.Active && !guard.SleepPreventionRequested && !guard.DisplayRequested, "cleanup after disposal");
         }
         Console.WriteLine($"Passed {count} checks.");
     }

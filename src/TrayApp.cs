@@ -11,7 +11,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Icon idle = GuardIcon.Create(false), active = GuardIcon.Create(true);
     private readonly NotifyIcon tray = new();
     private readonly ContextMenuStrip menu = new();
-    private readonly SleepMenuItem preventSleep;
+    private readonly PowerOptions power;
     private readonly ToolStripMenuItem toggle = new(), trial = new("15초 차단 시험"), settings = new("비밀번호 설정"),
         quit = new("종료");
     private readonly System.Windows.Forms.Timer arm = new() { Interval = 50 };
@@ -29,9 +29,9 @@ internal sealed class TrayApp : ApplicationContext
         tray.Icon = idle;
         tray.Visible = true;
         string preferences = Path.Combine(Path.GetDirectoryName(Credential.Location)!, "preferences.json");
-        preventSleep = new SleepMenuItem(preferences, Notify);
+        power = new PowerOptions(preferences, Notify);
         menu.Items.AddRange(new ToolStripItem[] { toggle, trial, new ToolStripSeparator(),
-            preventSleep, settings, new ToolStripSeparator(), quit });
+            power.Sleep, power.Display, settings, new ToolStripSeparator(), quit });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Toggle();
         guard.LockRequested += () => RequestLock(false);
@@ -78,16 +78,20 @@ internal sealed class TrayApp : ApplicationContext
         toggle.Text = locked ? "비밀번호로 해제…" : "입력 차단";
         toggle.ShortcutKeyDisplayString = locked || guard.ShortcutAvailable ? Hotkey : "";
         toggle.Enabled = ready || locked;
-        trial.Enabled = preventSleep.Enabled = settings.Enabled = quit.Enabled = !locked && ready;
+        trial.Enabled = power.Sleep.Enabled = power.Display.Enabled = settings.Enabled = quit.Enabled = !locked && ready;
         settings.Text = credential == null ? "비밀번호 설정…" : "비밀번호 변경…";
         tray.Icon = locked ? active : idle;
         string state = testing && locked ? "15초 시험 중" : locked ? "입력 차단 중" : "대기 중";
-        if (locked) state += " · " + SleepStatus();
-        tray.Text = $"{Title} · {state}\n{Hotkey}   |   복구 Win + L";
+        tray.Text = locked ? $"{state} · {PowerStatus()}\n{Hotkey}  |  복구 Win + L"
+            : $"{Title} · {state}\n{Hotkey}  |  복구 Win + L";
     }
 
-    private string SleepStatus() => !preventSleep.Checked ? "절전 방지 꺼짐"
-        : guard.SleepPreventionRequested ? "절전 방지 켜짐" : "절전 방지 요청 실패";
+    private string PowerStatus()
+    {
+        static string Status(bool enabled, bool accepted) => !enabled ? "꺼짐" : accepted ? "켜짐" : "실패";
+        return $"절전 방지 {Status(power.Sleep.Checked, guard.SleepPreventionRequested)} · " +
+            $"화면 유지 {Status(power.Display.Checked, guard.DisplayRequested)}";
+    }
 
     private bool LoadCredential()
     {
@@ -150,7 +154,7 @@ internal sealed class TrayApp : ApplicationContext
         form = dialog;
         dialog.FormClosed += (_, _) =>
         {
-            guard.DialogHandle = guard.PasswordHandle = 0;
+            guard.SetPrompt(null);
             form = null;
             if (!disposed) RefreshMenu();
         };
@@ -190,10 +194,10 @@ internal sealed class TrayApp : ApplicationContext
         arm.Stop();
         try
         {
-            guard.Start(testing, preventSleep: preventSleep.Checked);
+            guard.Start(testing, preventSleep: power.Sleep.Checked, preventDisplayOff: power.Display.Checked);
             RefreshMenu();
             Notify((testing ? "15초 동안 시험합니다." : "입력을 차단했습니다.") +
-                   $"  {SleepStatus()}\n해제 {Hotkey}  ·  비상 복구 Win + L");
+                   $"\n{PowerStatus()}\n해제 {Hotkey}  ·  비상 복구 Win + L");
         }
         catch (Win32Exception error)
         {
@@ -205,7 +209,12 @@ internal sealed class TrayApp : ApplicationContext
     private void Prompt()
     {
         if (!guard.Active || credential == null) return;
-        if (form != null) { form.Activate(); return; }
+        if (form != null)
+        {
+            guard.SetPrompt(form);
+            form.RefocusPassword();
+            return;
+        }
         var saved = credential;
         var dialog = new PasswordForm(true, false);
         dialog.Check = async (_, candidate) =>
@@ -215,15 +224,8 @@ internal sealed class TrayApp : ApplicationContext
                 guard.Stop("입력 차단을 해제했습니다.");
             return error;
         };
-        // Keep global input blocked even when desktop automation moves focus elsewhere.
-        dialog.Deactivate += (_, _) =>
-        {
-            if (!dialog.IsDisposed && dialog.Visible)
-                dialog.BeginInvoke(() => { if (form == dialog && !dialog.ContainsFocus) dialog.Close(); });
-        };
+        guard.SetPrompt(dialog);
         ShowForm(dialog);
-        guard.DialogHandle = dialog.Handle;
-        guard.PasswordHandle = dialog.PasswordHandle;
     }
 
     protected override void Dispose(bool disposing)
@@ -237,6 +239,7 @@ internal sealed class TrayApp : ApplicationContext
             form?.Dispose();
             tray.Visible = false;
             tray.Dispose();
+            power.Dispose();
             menu.Dispose();
             idle.Dispose();
             active.Dispose();

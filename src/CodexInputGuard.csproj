@@ -8,7 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>guard.ico</ApplicationIcon>
     <DebugType>none</DebugType>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <AssemblyName>CodexInputGuard</AssemblyName>
     <Product>Codex Input Guard</Product>
     <Description>Pause local keyboard and mouse input during desktop automation.</Description>

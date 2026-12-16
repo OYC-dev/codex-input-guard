@@ -3,10 +3,12 @@ using System.Runtime.InteropServices;
 
 namespace CodexInputGuard;
 
-/// <summary>A system-only power request. Leave the display timer and power plan alone.</summary>
-internal sealed class SleepRequest : IDisposable
+internal enum PowerRequestType { DisplayRequired = 0, SystemRequired = 1 }
+
+/// <summary>One Windows request with its own handle, independent of the power plan.</summary>
+internal sealed class PowerRequest : IDisposable
 {
-    private const int SystemRequired = 1;
+    private readonly PowerRequestType type;
     private readonly SafeFileHandle handle;
 
     // REASON_CONTEXT's union is sized for the larger, detailed reason on both 32- and 64-bit Windows.
@@ -22,13 +24,14 @@ internal sealed class SleepRequest : IDisposable
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern SafeFileHandle PowerCreateRequest(ref ReasonContext context);
     [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern bool PowerSetRequest(SafeFileHandle request, int type);
+    private static extern bool PowerSetRequest(SafeFileHandle request, PowerRequestType type);
     [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern bool PowerClearRequest(SafeFileHandle request, int type);
+    private static extern bool PowerClearRequest(SafeFileHandle request, PowerRequestType type);
 
-    private SleepRequest(SafeFileHandle handle) => this.handle = handle;
+    private PowerRequest(SafeFileHandle handle, PowerRequestType type) =>
+        (this.handle, this.type) = (handle, type);
 
-    internal static SleepRequest? TryCreate()
+    internal static PowerRequest? TryCreate(PowerRequestType type)
     {
         var context = new ReasonContext
         {
@@ -37,7 +40,7 @@ internal sealed class SleepRequest : IDisposable
             Reason = "Codex Input Guard: desktop automation is in progress."
         };
         SafeFileHandle handle = PowerCreateRequest(ref context);
-        if (!handle.IsInvalid && PowerSetRequest(handle, SystemRequired)) return new(handle);
+        if (!handle.IsInvalid && PowerSetRequest(handle, type)) return new(handle, type);
         handle.Dispose();
         return null;
     }
@@ -45,7 +48,7 @@ internal sealed class SleepRequest : IDisposable
     public void Dispose()
     {
         if (handle.IsClosed) return;
-        try { PowerClearRequest(handle, SystemRequired); }
+        try { PowerClearRequest(handle, type); }
         finally { handle.Dispose(); }
     }
 }

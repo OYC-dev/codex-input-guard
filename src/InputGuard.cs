@@ -9,15 +9,22 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     private readonly Native.HookProc keyboardProc, mouseProc;
     private readonly System.Windows.Forms.Timer expiry = new() { Interval = 15_000 };
     private InputPolicy policy = new();
-    private SleepRequest? sleepRequest;
+    private PowerRequest? sleepRequest, displayRequest;
     private nint keyboard, mouse, scope;
     private bool subscribed, registered, disposed;
     private int generation;
     internal bool Active { get; private set; }
     internal bool SleepPreventionRequested => sleepRequest != null;
+    internal bool DisplayRequested => displayRequest != null;
     internal bool ShortcutAvailable => registered;
-    internal nint DialogHandle { get; set; }
-    internal nint PasswordHandle { get; set; }
+    private PasswordForm? prompt;
+
+    internal void SetPrompt(PasswordForm? value)
+    {
+        prompt = value;
+        // A new activation is a clean boundary even if a device skipped a key-up event.
+        policy.ResetShortcut();
+    }
     internal event Action? LockRequested, PromptRequested, CancelRequested, WindowsLockFailed;
     internal event Action<string>? Stopped;
 
@@ -50,7 +57,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
         return false;
     }
 
-    internal void Start(bool trial, nint foregroundOnly = 0, bool preventSleep = true)
+    internal void Start(bool trial, nint foregroundOnly = 0, bool preventSleep = true, bool preventDisplayOff = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (Active) return;
@@ -66,7 +73,8 @@ internal sealed class InputGuard : NativeWindow, IDisposable
             if (keyboard == 0) throw new Win32Exception();
             mouse = Native.SetWindowsHookExW(Native.MouseHook, mouseProc, module, 0);
             if (mouse == 0) throw new Win32Exception();
-            if (preventSleep) sleepRequest = SleepRequest.TryCreate();
+            if (preventSleep) sleepRequest = PowerRequest.TryCreate(PowerRequestType.SystemRequired);
+            if (preventDisplayOff) displayRequest = PowerRequest.TryCreate(PowerRequestType.DisplayRequired);
             Unregister();
             Active = true;
             if (trial) expiry.Start();
@@ -80,8 +88,6 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     }
 
     private bool Filtering => Active && (scope == 0 || Native.GetForegroundWindow() == scope);
-    private bool PasswordFocused => DialogHandle != 0 && PasswordHandle != 0 &&
-        Native.GetForegroundWindow() == DialogHandle && Native.GetFocus() == PasswordHandle;
 
     private nint Keyboard(int code, nuint message, nint data)
     {
@@ -91,7 +97,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
             {
                 // KBDLLHOOKSTRUCT.vkCode and .flags are DWORDs at offsets 0 and 8 on x86/x64.
                 Decision result = policy.Key((Keys)Marshal.ReadInt32(data), message is 0x101 or 0x105,
-                    Marshal.ReadInt32(data, 8), PasswordFocused);
+                    Marshal.ReadInt32(data, 8), prompt?.PasswordFocused == true);
                 if (result != Decision.Pass)
                 {
                     if (result != Decision.Block &&
@@ -109,9 +115,22 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     {
         try
         {
-            // MSLLHOOKSTRUCT.flags follows POINT and mouseData.
-            if (code == 0 && Filtering && InputPolicy.Mouse(Marshal.ReadInt32(data, 12)) == Decision.Block)
-                return 1;
+            if (code == 0 && Filtering)
+            {
+                // A topmost dialog can be visible without owning foreground focus.
+                // Only its actual native edit control may receive a recovery click.
+                int flags = Marshal.ReadInt32(data, 12);
+                nint field = prompt?.UnlockField ?? 0;
+                bool needsFocus = field != 0 && !prompt!.PasswordFocused;
+                bool onField = false;
+                if (field != 0 && message is 0x201 or 0x202)
+                {
+                    var point = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+                    onField = Native.WindowFromPoint(point) == field ||
+                        (message == 0x202 && Native.GetCapture() == field);
+                }
+                if (policy.Mouse(flags, message, needsFocus, onField) == Decision.Block) return 1;
+            }
         }
         catch { FailOpen(); }
         return Native.CallNextHookEx(0, code, message, data);
@@ -155,12 +174,15 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     {
         Active = false;
         expiry.Stop();
-        DialogHandle = PasswordHandle = scope = 0;
+        prompt = null;
+        scope = 0;
         if (mouse != 0) Native.UnhookWindowsHookEx(mouse);
         if (keyboard != 0) Native.UnhookWindowsHookEx(keyboard);
         mouse = keyboard = 0;
         sleepRequest?.Dispose();
         sleepRequest = null;
+        displayRequest?.Dispose();
+        displayRequest = null;
         if (subscribed) Native.WTSUnRegisterSessionNotification(Handle);
         subscribed = false;
     }

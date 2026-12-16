@@ -4,7 +4,8 @@ internal sealed class PasswordForm : Form
 {
     private readonly TextBox password, confirm;
     private readonly TextBox? current;
-    private readonly Label status;
+    private readonly Label status, instruction;
+    private const string TypeHint = "비밀번호를 입력하고 Enter를 누르세요.  Esc로 취소합니다.";
     private readonly Button submit, dismiss;
     private readonly bool unlock;
     private bool busy;
@@ -15,7 +16,10 @@ internal sealed class PasswordForm : Form
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<string, string, Task<string?>>? Check { get; set; }
-    internal nint PasswordHandle => password.Handle;
+    // Read the current HWND on each decision. WinForms can recreate a control handle.
+    internal nint UnlockField => unlock && !busy && !IsDisposed && Visible && IsHandleCreated &&
+        password.IsHandleCreated && password.Visible && password.Enabled ? password.Handle : 0;
+    internal bool PasswordFocused => UnlockField != 0 && Native.GetForegroundWindow() == Handle && password.Focused;
 
     internal PasswordForm(bool unlocking, bool changing)
     {
@@ -33,7 +37,7 @@ internal sealed class PasswordForm : Form
         Font = new Font("Malgun Gothic", 10);
         string title = unlocking ? "입력 차단 해제" : changing ? "비밀번호 변경" : "비밀번호 설정";
         AddLabel(title, 24, 20, 420, 40, Ink, 16, true);
-        AddLabel(unlock ? "비밀번호를 입력하고 Enter를 누르세요.  Esc로 취소합니다."
+        instruction = AddLabel(unlock ? TypeHint
             : "영문, 숫자, 기호를 사용해 8~64자로 설정하세요.", 26, 63, 430, 28, Muted);
         int y = 107;
         if (changing) current = Field("현재 비밀번호", ref y);
@@ -56,7 +60,41 @@ internal sealed class PasswordForm : Form
         CancelButton = dismiss;
         ClientSize = new Size(480, y + 65);
         ActiveControl = current ?? password;
+        if (unlock)
+        {
+            Shown += (_, _) => RefocusPassword();
+            Activated += (_, _) => SelectPassword();
+            Deactivate += (_, _) =>
+            {
+                if (!busy) password.Clear();
+                ShowFocusHint(false);
+            };
+            password.GotFocus += (_, _) => ShowFocusHint(PasswordFocused);
+            password.LostFocus += (_, _) => ShowFocusHint(false);
+        }
         ResumeLayout(true);
+    }
+
+    internal void RefocusPassword()
+    {
+        if (!unlock || busy || IsDisposed) return;
+        Activate();
+        SelectPassword();
+    }
+
+    private void SelectPassword()
+    {
+        if (busy || IsDisposed) return;
+        ActiveControl = password;
+        password.Focus();
+        ShowFocusHint(PasswordFocused);
+    }
+
+    private void ShowFocusHint(bool focused)
+    {
+        if (busy || IsDisposed) return;
+        instruction.ForeColor = focused ? Muted : Color.Firebrick;
+        instruction.Text = focused ? TypeHint : "비밀번호 칸을 클릭하거나 Ctrl + Alt + F9를 다시 누르세요.";
     }
 
     private Label AddLabel(string text, int x, int y, int width, int height,
@@ -133,6 +171,7 @@ internal sealed class PasswordForm : Form
         submit.Enabled = dismiss.Enabled = true;
         (current ?? password).Clear();
         (current ?? password).Focus();
+        if (unlock) ShowFocusHint(PasswordFocused);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

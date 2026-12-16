@@ -28,7 +28,9 @@ internal static class Native
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
-    internal static extern nint GetFocus();
+    internal static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")]
+    internal static extern nint GetCapture();
     [DllImport("user32.dll")]
     internal static extern bool LockWorkStation();
     [DllImport("wtsapi32.dll", SetLastError = true)]
