@@ -59,6 +59,13 @@ internal static class Program
             Check(loaded.Verify(secret) && !loaded.Verify(secret + "!"), "correct and incorrect password");
             second.Save(path);
             Check(Credential.Read(path).Salt.SequenceEqual(second.Salt), "atomic settings replacement");
+            string replacement = Guid.NewGuid().ToString("N");
+            Check(Credential.Read(path).Verify(secret) && !Credential.Read(path).Verify(replacement),
+                "existing password required before change");
+            Credential.Create(replacement).Save(path);
+            var changed = Credential.Read(path);
+            Check(changed.Verify(replacement) && !changed.Verify(secret),
+                "after save and reload only the new password works");
             File.WriteAllText(path, "{}");
             try { Credential.Read(path); throw new Exception("invalid file accepted"); }
             catch (InvalidDataException) { Check(true, "corrupt settings rejected"); }
