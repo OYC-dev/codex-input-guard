@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.pdb
+*.log
+*.json
+*.exe
+artifacts/
+dist/
+*.zip
+.env*
+*.key
+*.pfx
