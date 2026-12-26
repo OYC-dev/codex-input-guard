@@ -94,7 +94,7 @@ internal sealed class PasswordForm : Form
     {
         if (busy || IsDisposed) return;
         instruction.ForeColor = focused ? Muted : Color.Firebrick;
-        instruction.Text = focused ? TypeHint : "비밀번호 칸을 클릭하거나 Ctrl + Alt + F9를 다시 누르세요.";
+        instruction.Text = focused ? TypeHint : "Ctrl + Alt + F9를 다시 누르거나 비밀번호 칸을 클릭하세요.";
     }
 
     private Label AddLabel(string text, int x, int y, int width, int height,

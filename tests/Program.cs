@@ -13,6 +13,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is [TouchpadSession.WorkerArgument])
+        {
+            Environment.ExitCode = TouchpadSession.RunWorker();
+            return;
+        }
+        if (args is ["--touchpad"]) { TouchpadTests.Live(Check).GetAwaiter().GetResult(); return; }
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -25,6 +31,8 @@ internal static class Program
             dialog.ActiveControl = dialog.Controls.OfType<Button>().First();
             dialog.Show();
             Application.DoEvents();
+            Check(field.Bounds.Right <= dialog.ClientSize.Width && field.Width >= 420 * dialog.DeviceDpi / 96,
+                "password field fits the per-monitor DPI layout");
             Check(dialog.ActiveControl == field, "opening the unlock form restores its password control");
             dialog.ActiveControl = dialog.Controls.OfType<Button>().Last();
             Check(!dialog.PasswordFocused, "focus on a button never authorizes password typing");
@@ -58,6 +66,8 @@ internal static class Program
             return;
         }
 
+        InputPolicyTests.Run(Check);
+        TouchpadTests.Run(Check);
         var filter = new InputPolicy();
         Decision Key(Keys key, bool up = false, int flags = 0, bool focused = false)
             => filter.Key(key, up, flags, focused);
@@ -137,32 +147,38 @@ internal static class Program
         {
             int warnings = 0;
             void Warn(string _) => ++warnings;
-            using var option = new PowerOptions(powerPath, Warn);
+            using var option = new GuardOptions(powerPath, Warn);
             Check(option.Sleep.Checked && option.Display.Checked && !File.Exists(powerPath), "power defaults without writing files");
             option.Sleep.PerformClick();
-            using var restarted = new PowerOptions(powerPath, Warn);
+            using var restarted = new GuardOptions(powerPath, Warn);
             Check(!option.Sleep.Checked && !restarted.Sleep.Checked && restarted.Display.Checked, "tray switch persists off");
             restarted.Sleep.PerformClick();
-            using var enabled = new PowerOptions(powerPath, Warn);
+            using var enabled = new GuardOptions(powerPath, Warn);
             Check(enabled.Sleep.Checked && !File.Exists(path) && warnings == 0, "tray switch persists on without touching credentials");
             File.WriteAllText(powerPath, "{");
-            using var recovered = new PowerOptions(powerPath, Warn);
+            using var recovered = new GuardOptions(powerPath, Warn);
             Check(recovered.Sleep.Checked && recovered.Display.Checked && warnings == 1, "invalid preferences use default and warn");
-            using var unwritable = new PowerOptions(Path.Combine(powerPath, "test.json"), Warn);
+            using var unwritable = new GuardOptions(Path.Combine(powerPath, "test.json"), Warn);
             unwritable.Display.PerformClick();
             Check(unwritable.Display.Checked && warnings == 2, "failed save retains previous setting");
             File.WriteAllText(powerPath, """{"PreventSleep":true,"PreventDisplayOff":false}""");
-            using var separate = new PowerOptions(powerPath, Warn);
+            using var separate = new GuardOptions(powerPath, Warn);
             separate.Sleep.PerformClick();
-            using var bothOff = new PowerOptions(powerPath, Warn);
+            using var bothOff = new GuardOptions(powerPath, Warn);
             Check(!bothOff.Display.Checked && !bothOff.Sleep.Checked,
                 "sleep switch preserves the separate display preference");
             File.WriteAllText(powerPath, """{"PreventSleep":false}""");
-            using var upgraded = new PowerOptions(powerPath, Warn);
+            using var upgraded = new GuardOptions(powerPath, Warn);
             Check(!upgraded.Sleep.Checked && upgraded.Display.Checked, "1.1 upgrade preserves sleep preference");
             upgraded.Display.PerformClick();
-            using var reloaded = new PowerOptions(powerPath, Warn);
+            using var reloaded = new GuardOptions(powerPath, Warn);
             Check(!reloaded.Display.Checked && !reloaded.Sleep.Checked, "display switch persists independently");
+            Check(reloaded.Touchpad.Checked, "pre-1.3 upgrade enables touchpad pause");
+            reloaded.Touchpad.PerformClick();
+            reloaded.Sleep.PerformClick();
+            using var latest = new GuardOptions(powerPath, Warn);
+            Check(!latest.Touchpad.Checked && latest.Sleep.Checked && !latest.Display.Checked,
+                "touchpad opt-out persists independently of both power preferences");
         }
         finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
 

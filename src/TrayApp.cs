@@ -11,7 +11,10 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Icon idle = GuardIcon.Create(false), active = GuardIcon.Create(true);
     private readonly NotifyIcon tray = new();
     private readonly ContextMenuStrip menu = new();
-    private readonly PowerOptions power;
+    private readonly GuardOptions options;
+    private TouchpadSession? pad;
+    private PadStatus padStatus;
+    private bool recoveringFocus;
     private readonly ToolStripMenuItem toggle = new(), trial = new("15초 차단 시험"), settings = new("비밀번호 설정"),
         quit = new("종료");
     private readonly System.Windows.Forms.Timer arm = new() { Interval = 50 };
@@ -29,9 +32,9 @@ internal sealed class TrayApp : ApplicationContext
         tray.Icon = idle;
         tray.Visible = true;
         string preferences = Path.Combine(Path.GetDirectoryName(Credential.Location)!, "preferences.json");
-        power = new PowerOptions(preferences, Notify);
+        options = new GuardOptions(preferences, Notify);
         menu.Items.AddRange(new ToolStripItem[] { toggle, trial, new ToolStripSeparator(),
-            power.Sleep, power.Display, settings, new ToolStripSeparator(), quit });
+            options.Touchpad, options.Sleep, options.Display, settings, new ToolStripSeparator(), quit });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Toggle();
         guard.LockRequested += () => RequestLock(false);
@@ -40,6 +43,7 @@ internal sealed class TrayApp : ApplicationContext
         guard.WindowsLockFailed += () => Notify("Windows 잠금 요청에 실패했습니다. Ctrl + Alt + Delete를 사용하세요.");
         guard.Stopped += reason =>
         {
+            pad?.Stop();
             form?.Close();
             testing = false;
             RefreshMenu();
@@ -74,23 +78,77 @@ internal sealed class TrayApp : ApplicationContext
     private void RefreshMenu()
     {
         bool locked = guard.Active;
-        bool ready = form == null && !arm.Enabled;
+        bool ready = form == null && !arm.Enabled && pad == null;
         toggle.Text = locked ? "비밀번호로 해제…" : "입력 차단";
         toggle.ShortcutKeyDisplayString = locked || guard.ShortcutAvailable ? Hotkey : "";
         toggle.Enabled = ready || locked;
-        trial.Enabled = power.Sleep.Enabled = power.Display.Enabled = settings.Enabled = quit.Enabled = !locked && ready;
+        trial.Enabled = options.Touchpad.Enabled = options.Sleep.Enabled = options.Display.Enabled =
+            settings.Enabled = !locked && ready;
+        quit.Enabled = !locked && form == null && !arm.Enabled;
         settings.Text = credential == null ? "비밀번호 설정…" : "비밀번호 변경…";
         tray.Icon = locked ? active : idle;
         string state = testing && locked ? "15초 시험 중" : locked ? "입력 차단 중" : "대기 중";
-        tray.Text = locked ? $"{state} · {PowerStatus()}\n{Hotkey}  |  복구 Win + L"
+        tray.Text = locked ? $"{state} · {PadInfo()}\n{PowerStatus()}\n{Hotkey}  |  복구 Win + L"
             : $"{Title} · {state}\n{Hotkey}  |  복구 Win + L";
+    }
+
+    private string PadInfo() => recoveringFocus ? "터치패드 일시 허용" : padStatus switch
+    {
+        PadStatus.Disabled => "터치패드 꺼짐",
+        PadStatus.Inactive => "터치패드 일시 중지",
+        PadStatus.Active or PadStatus.Failed => "터치패드 차단 실패",
+        PadStatus.Absent => "정밀 터치패드 없음",
+        PadStatus.Unsupported => "터치패드 제어 미지원",
+        PadStatus.Starting => "터치패드 확인 중",
+        _ => "터치패드 옵션 꺼짐"
+    };
+
+    private void ShowPadStatus(PadStatus status)
+    {
+        if (disposed || !guard.Active || recoveringFocus) return;
+        padStatus = status;
+        RefreshMenu();
+        Notify((testing ? "15초 차단 시험 중" : "키보드·마우스 차단 중") + $" · {PadInfo()}\n" +
+            $"{PowerStatus()}\n해제 {Hotkey}  ·  비상 복구 Win + L");
+    }
+
+    // Only the real tray guard can change the touchpad. Scoped test windows never do.
+    private async Task StartTouchpad()
+    {
+        if (!options.Touchpad.Checked) { ShowPadStatus(PadStatus.Off); return; }
+        var status = TouchpadPause.Describe(new PrecisionTouchpad().Read());
+        if (status is PadStatus.Unsupported or PadStatus.Absent or PadStatus.Disabled)
+        {
+            ShowPadStatus(status);
+            return;
+        }
+        pad = TouchpadSession.Start();
+        if (pad == null) { ShowPadStatus(PadStatus.Failed); return; }
+        padStatus = PadStatus.Starting;
+        RefreshMenu();
+        bool restored;
+        try { restored = await pad.Observe(ShowPadStatus); }
+        finally
+        {
+            pad.Dispose();
+            pad = null;
+        }
+        if (disposed) return;
+        if (!restored)
+        {
+            padStatus = PadStatus.Failed;
+            Notify("터치패드 상태를 확인할 수 없습니다. Windows 설정 → Bluetooth 및 장치 → 터치패드를 확인하세요.");
+        }
+        else if (guard.Active && !recoveringFocus)
+            _ = StartTouchpad(); // The prompt closed while the touchpad was still being restored.
+        RefreshMenu();
     }
 
     private string PowerStatus()
     {
         static string Status(bool enabled, bool accepted) => !enabled ? "꺼짐" : accepted ? "켜짐" : "실패";
-        return $"절전 방지 {Status(power.Sleep.Checked, guard.SleepPreventionRequested)} · " +
-            $"화면 유지 {Status(power.Display.Checked, guard.DisplayRequested)}";
+        return $"절전 방지 {Status(options.Sleep.Checked, guard.SleepPreventionRequested)} · " +
+            $"화면 유지 {Status(options.Display.Checked, guard.DisplayRequested)}";
     }
 
     private bool LoadCredential()
@@ -156,6 +214,11 @@ internal sealed class TrayApp : ApplicationContext
         {
             guard.SetPrompt(null);
             form = null;
+            if (recoveringFocus)
+            {
+                recoveringFocus = false;
+                if (!disposed && guard.Active && pad == null) _ = StartTouchpad();
+            }
             if (!disposed) RefreshMenu();
         };
         RefreshMenu();
@@ -172,6 +235,7 @@ internal sealed class TrayApp : ApplicationContext
     private void RequestLock(bool trialOnly)
     {
         if (guard.Active || arm.Enabled) return;
+        if (pad != null) { Notify("터치패드를 복원하고 있습니다. 잠시 후 다시 시도하세요."); return; }
         if (form != null) { form.Activate(); return; }
         if (!File.Exists(Credential.Location)) { Configure(); return; }
         if (!LoadCredential()) return;
@@ -194,10 +258,8 @@ internal sealed class TrayApp : ApplicationContext
         arm.Stop();
         try
         {
-            guard.Start(testing, preventSleep: power.Sleep.Checked, preventDisplayOff: power.Display.Checked);
-            RefreshMenu();
-            Notify((testing ? "15초 동안 시험합니다." : "입력을 차단했습니다.") +
-                   $"\n{PowerStatus()}\n해제 {Hotkey}  ·  비상 복구 Win + L");
+            guard.Start(testing, preventSleep: options.Sleep.Checked, preventDisplayOff: options.Display.Checked);
+            _ = StartTouchpad();
         }
         catch (Win32Exception error)
         {
@@ -213,6 +275,13 @@ internal sealed class TrayApp : ApplicationContext
         {
             guard.SetPrompt(form);
             form.RefocusPassword();
+            if (pad != null && form.UnlockField != 0 && !form.PasswordFocused)
+            {
+                recoveringFocus = true;
+                pad.Stop();
+                RefreshMenu();
+                Notify("입력칸을 클릭할 수 있도록 해제 창이 열려 있는 동안 터치패드를 복원합니다.");
+            }
             return;
         }
         var saved = credential;
@@ -235,11 +304,12 @@ internal sealed class TrayApp : ApplicationContext
             disposed = true;
             Application.Idle -= FirstRun;
             guard.Dispose();
+            pad?.Stop();
             arm.Dispose();
             form?.Dispose();
             tray.Visible = false;
             tray.Dispose();
-            power.Dispose();
+            options.Dispose();
             menu.Dispose();
             idle.Dispose();
             active.Dispose();

@@ -12,10 +12,11 @@ internal sealed class Probe : Form
 
     internal Probe()
     {
+        SuspendLayout();
         Text = "Guard integration check";
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(460, 190);
         Font = new Font("Segoe UI", 11);
         Controls.AddRange([state, input, start]);
@@ -33,6 +34,7 @@ internal sealed class Probe : Form
         close.Tick += (_, _) => Close();
         close.Start();
         RefreshState();
+        ResumeLayout(true);
     }
 
     private void RefreshState()

@@ -120,6 +120,8 @@ internal sealed class InputGuard : NativeWindow, IDisposable
                 // A topmost dialog can be visible without owning foreground focus.
                 // Only its actual native edit control may receive a recovery click.
                 int flags = Marshal.ReadInt32(data, 12);
+                // Low DWORD of MSLLHOOKSTRUCT.dwExtraInfo, aligned to ULONG_PTR.
+                uint extraInfo = unchecked((uint)Marshal.ReadInt32(data, IntPtr.Size == 8 ? 24 : 20));
                 nint field = prompt?.UnlockField ?? 0;
                 bool needsFocus = field != 0 && !prompt!.PasswordFocused;
                 bool onField = false;
@@ -129,7 +131,8 @@ internal sealed class InputGuard : NativeWindow, IDisposable
                     onField = Native.WindowFromPoint(point) == field ||
                         (message == 0x202 && Native.GetCapture() == field);
                 }
-                if (policy.Mouse(flags, message, needsFocus, onField) == Decision.Block) return 1;
+                if (policy.Mouse(flags, message, needsFocus, onField, extraInfo, field) == Decision.Block)
+                    return 1;
             }
         }
         catch { FailOpen(); }
@@ -179,6 +182,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
         if (mouse != 0) Native.UnhookWindowsHookEx(mouse);
         if (keyboard != 0) Native.UnhookWindowsHookEx(keyboard);
         mouse = keyboard = 0;
+        policy = new();
         sleepRequest?.Dispose();
         sleepRequest = null;
         displayRequest?.Dispose();

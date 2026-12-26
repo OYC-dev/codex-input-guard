@@ -3,8 +3,13 @@ namespace CodexInputGuard;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args is [TouchpadSession.WorkerArgument])
+        {
+            Environment.ExitCode = TouchpadSession.RunWorker();
+            return;
+        }
         ApplicationConfiguration.Initialize();
         using var instance = new Mutex(true, @"Local\CodexInputGuard_853AD9C1", out bool first);
         if (!first)
