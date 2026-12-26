@@ -23,7 +23,8 @@ internal sealed class InputGuard : NativeWindow, IDisposable
     {
         prompt = value;
         // A new activation is a clean boundary even if a device skipped a key-up event.
-        policy.ResetShortcut();
+        if (value == null) policy.ResetShortcut();
+        else policy.PreparePrompt(Native.GetAsyncKeyState);
     }
     internal event Action? LockRequested, PromptRequested, CancelRequested, WindowsLockFailed;
     internal event Action<string>? Stopped;
@@ -49,19 +50,10 @@ internal sealed class InputGuard : NativeWindow, IDisposable
         registered = false;
     }
 
-    internal static bool KeysDown()
-    {
-        // Wait for the original lock chord or tray click to finish before blocking releases.
-        for (int i = 1; i <= 254; ++i)
-            if (Native.GetAsyncKeyState(i) < 0) return true;
-        return false;
-    }
-
     internal void Start(bool trial, nint foregroundOnly = 0, bool preventSleep = true, bool preventDisplayOff = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (Active) return;
-        policy = new();
         scope = foregroundOnly;
         ++generation;
         try
@@ -76,6 +68,7 @@ internal sealed class InputGuard : NativeWindow, IDisposable
             if (preventSleep) sleepRequest = PowerRequest.TryCreate(PowerRequestType.SystemRequired);
             if (preventDisplayOff) displayRequest = PowerRequest.TryCreate(PowerRequestType.DisplayRequired);
             Unregister();
+            policy = InputPolicy.AtStart(Native.GetAsyncKeyState, SystemInformation.MouseButtonsSwapped);
             Active = true;
             if (trial) expiry.Start();
         }
@@ -131,7 +124,9 @@ internal sealed class InputGuard : NativeWindow, IDisposable
                     onField = Native.WindowFromPoint(point) == field ||
                         (message == 0x202 && Native.GetCapture() == field);
                 }
-                if (policy.Mouse(flags, message, needsFocus, onField, extraInfo, field) == Decision.Block)
+                // The high word of mouseData distinguishes XBUTTON1 from XBUTTON2.
+                int xButton = message is 0x20B or 0x20C ? Marshal.ReadInt16(data, 10) : 0;
+                if (policy.Mouse(flags, message, needsFocus, onField, extraInfo, field, xButton) == Decision.Block)
                     return 1;
             }
         }

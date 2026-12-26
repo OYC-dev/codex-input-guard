@@ -22,6 +22,17 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args is ["--start"])
+        {
+            int failed = 0;
+            StartTests.Run((ok, name) =>
+            {
+                Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}");
+                if (!ok) failed++;
+            });
+            Environment.ExitCode = failed == 0 ? 0 : 1;
+            return;
+        }
         if (args is ["--probe"]) { Application.Run(new Probe()); return; }
         if (args is ["--focus"])
         {
@@ -55,17 +66,32 @@ internal static class Program
             using var timeout = new System.Windows.Forms.Timer { Interval = 25_000 };
             timeout.Tick += (_, _) => loop.ExitThread();
             guard.Stopped += _ => loop.ExitThread();
-            long start = Environment.TickCount64;
-            guard.Start(true, target.Handle);
-            Check(guard.Active && guard.SleepPreventionRequested && guard.DisplayRequested, "trial power requests acquired");
+            // Keep reporting a held chord on the tray's actual timer. No real input is sent.
+            using var arm = new InputReadiness(k => k is (int)Keys.LControlKey or
+                (int)Keys.LMenu or (int)Keys.F9 or (int)Keys.VolumeUp ? short.MinValue : (short)0);
+            long request = Environment.TickCount64, start = 0;
+            int starts = 0;
+            arm.Ready += () =>
+            {
+                starts++;
+                start = Environment.TickCount64;
+                guard.Start(true, target.Handle);
+                Check(guard.Active && guard.SleepPreventionRequested && guard.DisplayRequested,
+                    "trial power requests acquired after arming");
+            };
+            arm.Start();
+            arm.Start();
             timeout.Start();
             Application.Run(loop);
+            Check(starts == 1 && start - request is >= 500 and < 3000 && !arm.Enabled,
+                "held chord and duplicate requests start once before the old cancellation deadline");
             Check(Environment.TickCount64 - start >= 14_500 && !guard.Active &&
                 !guard.SleepPreventionRequested && !guard.DisplayRequested,
                 "trial timer released input hooks and both power requests");
             return;
         }
 
+        StartTests.Run(Check);
         InputPolicyTests.Run(Check);
         TouchpadTests.Run(Check);
         var filter = new InputPolicy();

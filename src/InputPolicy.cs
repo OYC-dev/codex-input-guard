@@ -8,14 +8,41 @@ internal sealed class InputPolicy
     private const int KeyboardInjected = 0x10, MouseInjected = 0x01;
     private const uint PenOrTouchSignature = 0xFF515700, SignatureMask = 0xFFFFFF00;
     private readonly bool[] passedDown = new bool[256];
+    private readonly bool[] heldAtStart = new bool[256];
     private int modifiers;
     private bool f9Down, opening;
     private (nint Field, uint Pointer)? focusClick;
     private const int Ctrl = 3, Alt = 12, Win = 48;
 
-    internal Decision Mouse(int flags, nuint message = 0, bool needsFocus = false, bool onField = false,
-        uint extraInfo = 0, nint field = 0)
+    internal static InputPolicy AtStart(Func<int, short> state, bool swapped)
     {
+        var policy = new InputPolicy();
+        // One snapshot for matching releases only. No key state is a veto here.
+        for (int key = 1; key <= 254; ++key)
+            policy.heldAtStart[key] = state(key) < 0;
+        // GetAsyncKeyState uses physical mouse buttons; hooks see logical messages.
+        if (swapped)
+            (policy.heldAtStart[1], policy.heldAtStart[2]) = (policy.heldAtStart[2], policy.heldAtStart[1]);
+        return policy;
+    }
+
+    internal Decision Mouse(int flags, nuint message = 0, bool needsFocus = false, bool onField = false,
+        uint extraInfo = 0, nint field = 0, int xButton = 0)
+    {
+        Keys button = message switch
+        {
+            0x201 or 0x202 => Keys.LButton,
+            0x204 or 0x205 => Keys.RButton,
+            0x207 or 0x208 => Keys.MButton,
+            0x20B or 0x20C when xButton == 1 => Keys.XButton1,
+            0x20B or 0x20C when xButton == 2 => Keys.XButton2,
+            _ => Keys.None
+        };
+        if (button != Keys.None && heldAtStart[(int)button])
+        {
+            heldAtStart[(int)button] = false;
+            if (message is 0x202 or 0x205 or 0x208 or 0x20C) return Decision.Pass;
+        }
         // Windows can mark mouse messages promoted from a pen/touch contact as injected.
         // The low byte of MI_WP_SIGNATURE identifies the pointer and input type.
         uint pointer = (extraInfo & SignatureMask) == PenOrTouchSignature ? extraInfo : 0;
@@ -34,6 +61,8 @@ internal sealed class InputPolicy
 
     internal Decision Key(Keys key, bool up, int flags, bool passwordFocused)
     {
+        bool inherited = (uint)key < heldAtStart.Length && heldAtStart[(int)key];
+        if (up && inherited) heldAtStart[(int)key] = false;
         if ((flags & KeyboardInjected) != 0) return Decision.Pass;
         if ((uint)key >= passedDown.Length) return Decision.Block;
         int bit = key switch
@@ -47,6 +76,9 @@ internal sealed class InputPolicy
         bool ctrlAlt = (modifiers & Ctrl) != 0 && (modifiers & Alt) != 0;
         if (key == Keys.F9)
         {
+            // Only new physical Ctrl and Alt presses may qualify an inherited F9.
+            // A stale async snapshot must not disable the actual unlock shortcut.
+            if (inherited && !up && !ctrlAlt) return Decision.Block;
             bool pressed = !up && !f9Down;
             f9Down = !up;
             if (up && opening)
@@ -55,6 +87,7 @@ internal sealed class InputPolicy
                 // not keep blocking the text box for the rest of the guarded session.
                 ResetShortcut();
             }
+            if (up && inherited) return Decision.Pass;
             if (!pressed || !ctrlAlt) return Decision.Block;
             opening = true;
             return Decision.Prompt;
@@ -63,12 +96,13 @@ internal sealed class InputPolicy
         // Auto-repeat is a fresh down decision, never permission to type into another app.
         if (up)
         {
-            if (!passedDown[(int)key]) return Decision.Block;
+            if (!inherited && !passedDown[(int)key]) return Decision.Block;
             passedDown[(int)key] = false;
             return Decision.Pass;
         }
         if (key == Keys.L && (modifiers & Win) != 0) return Decision.LockWindows;
         if (key == Keys.Escape) return Decision.Cancel;
+        if (inherited) return Decision.Block;
 
         bool secureAttention = key == Keys.Delete && ctrlAlt;
         if (!secureAttention && (!passwordFocused || modifiers != 0 || !PasswordKey(key)))
@@ -83,6 +117,15 @@ internal sealed class InputPolicy
         >= Keys.OemSemicolon and <= Keys.Oemtilde or >= Keys.OemOpenBrackets and <= Keys.OemQuotes or
         Keys.OemBackslash or Keys.Space or Keys.Back or Keys.Return or
         Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey or Keys.CapsLock;
+
+    internal void PreparePrompt(Func<int, short> state)
+    {
+        ResetShortcut();
+        // Reconcile only outstanding keyboard releases, outside the low-level callback.
+        // A missed up must not swallow the first character of a later password.
+        for (int key = 8; key <= 254; key++)
+            if (heldAtStart[key] && state(key) >= 0) heldAtStart[key] = false;
+    }
 
     internal void ResetShortcut()
     {

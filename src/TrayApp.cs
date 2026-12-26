@@ -17,11 +17,10 @@ internal sealed class TrayApp : ApplicationContext
     private bool recoveringFocus;
     private readonly ToolStripMenuItem toggle = new(), trial = new("15초 차단 시험"), settings = new("비밀번호 설정"),
         quit = new("종료");
-    private readonly System.Windows.Forms.Timer arm = new() { Interval = 50 };
+    private readonly InputReadiness arm = new(Native.GetAsyncKeyState);
     private PasswordForm? form;
     private Credential? credential;
     private bool testing, disposed;
-    private long startAt;
 
     internal TrayApp()
     {
@@ -49,7 +48,7 @@ internal sealed class TrayApp : ApplicationContext
             RefreshMenu();
             Notify(reason);
         };
-        arm.Tick += (_, _) => TryStart();
+        arm.Ready += TryStart;
         RefreshMenu();
         Application.Idle += FirstRun;
     }
@@ -240,22 +239,12 @@ internal sealed class TrayApp : ApplicationContext
         if (!File.Exists(Credential.Location)) { Configure(); return; }
         if (!LoadCredential()) return;
         testing = trialOnly;
-        startAt = Environment.TickCount64;
         arm.Start();
         RefreshMenu();
     }
 
     private void TryStart()
     {
-        if (InputGuard.KeysDown())
-        {
-            if (Environment.TickCount64 - startAt < 3000) return;
-            arm.Stop();
-            RefreshMenu();
-            Notify("눌린 키나 마우스 버튼이 있어 차단을 취소했습니다.");
-            return;
-        }
-        arm.Stop();
         try
         {
             guard.Start(testing, preventSleep: options.Sleep.Checked, preventDisplayOff: options.Display.Checked);

@@ -46,6 +46,19 @@ Windows에서 자동화 작업이 진행되는 동안 키보드와 마우스의 
 - Windows 잠금 요청이 실제로 처리되어 [세션 잠금 알림](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)이 오면 차단을 종료합니다. 복구가 되지 않으면 Windows 보안 화면에서 로그아웃할 수 있습니다. 로그아웃하면 저장하지 않은 작업은 사라질 수 있습니다.
 - 앱이 종료되면 차단도 끝납니다.
 
+## v1.3.1에서 달라진 차단 시작 방식
+
+이전 버전에서는 Windows가 어떤 키든 계속 눌렸다고 보고하면 3초 뒤 차단을 취소했습니다. 이제 단축키와 마우스 버튼을 놓을 시간을 최대 0.5초만 기다립니다. 미디어 키나 한영 입력 상태, 연속된 자동화 입력 때문에 차단이 취소되지 않습니다. 이미 누르고 있던 키나 버튼을 놓는 신호는 한 번 통과시키므로 작업 중인 드래그는 가급적 끝내고 시작하세요.
+
+| 시험 상황 | 확인할 결과 |
+| --- | --- |
+| 트레이에서 15초 시험을 시작할 때 미디어 키 상태가 남아 있음 | 키 상태 때문에 취소되지 않고 실제 차단을 시작한 때부터 15초를 셉니다. |
+| Ctrl + Alt + F9를 길게 누름 | 차단이 한 번 시작되고 F9 자동 반복으로 해제 창이 뜨지 않습니다. 키를 놓고 다시 누르면 해제 창이 열립니다. |
+| 자동화 도중 키 입력이 겹치거나 마우스 옆 버튼을 누른 상태 | 모든 키가 동시에 풀리는 순간을 기다리지 않습니다. 차단 후 새로 누른 물리 키와 버튼은 계속 차단됩니다. |
+| 시작 전에 눌렸던 키의 해제 신호가 누락됨 | 해제 창을 열 때 아직 눌려 있는지 다시 확인해 비밀번호 첫 글자가 누락되는 일을 줄입니다. |
+
+이전 취소 알림이 계속 보인다면 트레이에서 이전 앱을 **종료**하고 v1.3.1을 실행했는지 확인하세요. 이미 실행 중인 앱은 파일을 다운로드해도 자동으로 바뀌지 않습니다.
+
 ## 정밀 터치패드와 제스처
 
 두 손가락 스크롤·확대와 세 손가락 앱 전환, 네 손가락 데스크톱 전환은 [Windows가 마우스와 별도로 처리](https://learn.microsoft.com/en-us/windows/win32/input-precisiontouchpad/precision-touchpad-portal)할 수 있습니다. **차단 중 정밀 터치패드 일시 중지**는 기본으로 켜져 있습니다. 지원되는 PC에서는 제스처와 함께 터치패드 이동과 클릭도 멈춥니다.
@@ -54,7 +67,7 @@ Windows에서 자동화 작업이 진행되는 동안 키보드와 마우스의 
 2. 스크롤, 확대·축소, 세 손가락과 네 손가락 쓸기를 각각 해 보세요. 시험이 끝나고 터치패드가 원래대로 동작하는지도 확인하세요. 사용 중 외부 마우스를 분리하면 차단 방식을 바꾸는 동안 제스처가 잠시 통과할 수 있습니다.
 3. 복원 경고가 뜨거나 앱과 보조 프로세스를 동시에 강제 종료한 경우 **설정 → Bluetooth 및 장치 → 터치패드**에서 터치패드와 마우스 연결 시 활성화 옵션을 확인하세요. 키보드만 사용할 수 있으면 Windows 검색에서 **터치패드 설정**을 열고 **Tab**과 **Space**로 조작하세요.
 
-외부 마우스가 있으면 [Windows 터치패드 설정](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-touchpad_parameters_v1)에서 마우스 연결 시 터치패드를 켜 두는 옵션을 프로필에 저장하지 않고 일시 해제합니다. 외부 마우스가 없으면 키와 버튼이 눌려 있지 않을 때 [Windows 터치패드 전환 단축키](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchpad-enable-or-disable-toggle-button)인 **Ctrl + Win + F24**를 전송하고 켜짐 상태를 다시 읽습니다. 관리자 권한 창이나 보안 화면에서는 전환이 거부될 수 있습니다.
+외부 마우스가 있으면 [Windows 터치패드 설정](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-touchpad_parameters_v1)에서 마우스 연결 시 터치패드를 켜 두는 옵션을 프로필에 저장하지 않고 일시 해제합니다. 외부 마우스가 없으면 Ctrl·Alt·Shift·Win·F9·F24·Enter와 마우스 버튼이 풀린 뒤 [Windows 터치패드 전환 단축키](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchpad-enable-or-disable-toggle-button)인 **Ctrl + Win + F24**를 전송하고 켜짐 상태를 다시 읽습니다. 키보드·마우스 차단이 시작된 뒤에도 터치패드 전환은 잠시 대기할 수 있습니다. 관리자 권한 창이나 보안 화면에서는 전환이 거부될 수 있습니다.
 
 보조 프로세스는 같은 실행 파일에서 시작하며, 차단 해제·시험 만료·세션 잠금이나 트레이 앱과의 연결 종료 시 앱이 바꾼 항목을 복원합니다. 원래 꺼진 터치패드는 켜지 않습니다. 잠금 화면이 표시되면 다시 로그인한 후에 복원이 끝날 수 있습니다. 두 프로세스의 동시 종료나 전원 손실 시에는 복원이 보장되지 않습니다.
 
@@ -101,6 +114,7 @@ Windows와 .NET 10 SDK를 사용합니다. 저장소 루트에서 PowerShell로 
 
 ```powershell
 dotnet run --project tests -c Release
+dotnet run --project tests -c Release -- --start
 dotnet run --project tests -c Release -- --focus
 dotnet run --project tests -c Release -- --expiry
 dotnet run --project tests -c Release -- --probe
@@ -108,9 +122,10 @@ dotnet run --project tests -c Release -- --probe
 ```
 
 - 기본 검사는 입력 분류, 단축키, 비밀번호, 재시도 제한, 세션 잠금 조건, 훅 설치 및 정리, 옵션 저장과 Windows 전원 요청을 확인합니다. 터치패드는 모의 장치로 시험합니다. 테스트용 설정은 임시 폴더에서 삭제됩니다.
+- `--start`는 실제 키를 누르지 않고 시작 전후의 입력 상태를 재현합니다. 기본 검사에도 포함됩니다.
 - 별도 명령 `dotnet run --project tests -c Release -- --touchpad`는 **실제 정밀 터치패드를 잠깐 중지**하고 Windows가 보고한 전체 설정값이 복원되는지 검사합니다. 터치패드가 켜져 있어야 합니다. 기본 검사와 빌드는 이 명령을 실행하지 않습니다.
 - `--focus`는 저장한 비밀번호를 읽지 않고 별도 테스트 창에서 입력칸 선택과 포커스 복구를 확인합니다.
-- `--expiry`는 보이지 않는 시험 창에만 차단을 적용하고 15초 뒤 시스템과 화면 유지 요청까지 해제되는지 확인합니다.
+- `--expiry`는 단축키가 계속 눌린 상태를 모의로 전달해 트레이와 같은 타이머를 거칩니다. 숨겨진 시험 창에서 한 번만 차단이 시작되고 15초 뒤 입력 훅과 두 전원 요청이 해제되는지 확인합니다.
 - `--probe`에서는 시험 창이 앞에 있을 때만 차단합니다. **Start 15 second trial**을 누르세요. 자동화 클릭과 입력이 반영되고 15초 후 **FILTER OFF**로 바뀌는지 확인할 수 있습니다. 이 창은 2분 후 닫힙니다.
 - `publish.ps1`은 검사를 통과한 뒤 `dist`에 경량판, 세 종류의 런타임 포함판과 SHA-256 목록을 만듭니다. 빌드 산출물과 개인 설정 파일은 Git에 포함되지 않습니다.
 

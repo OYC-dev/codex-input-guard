@@ -72,7 +72,8 @@ internal sealed class PrecisionTouchpad : ITouchpad
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint SendInput(uint count, Input[] events, int size);
 
-    public bool CanToggle => Native.GetForegroundWindow() != 0 && !InputGuard.KeysDown();
+    public bool CanToggle => Native.GetForegroundWindow() != 0 &&
+        InputReadiness.CanToggleTouchpad(Native.GetAsyncKeyState);
 
     public bool Toggle()
     {

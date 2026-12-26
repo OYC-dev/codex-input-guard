@@ -4,6 +4,7 @@ using CodexInputGuard;
 internal sealed class Probe : Form
 {
     private readonly InputGuard guard = new();
+    private readonly InputReadiness arm = new(Native.GetAsyncKeyState);
     private readonly Label state = new() { AutoSize = true, Left = 20, Top = 16 };
     private readonly TextBox input = new() { Left = 20, Top = 62, Width = 400 };
     private readonly Button start = new() { Left = 20, Top = 114, Width = 220, Height = 44, Text = "Start 15 second trial" };
@@ -21,6 +22,11 @@ internal sealed class Probe : Form
         Font = new Font("Segoe UI", 11);
         Controls.AddRange([state, input, start]);
         start.Click += (_, _) =>
+        {
+            arm.Start();
+            RefreshState();
+        };
+        arm.Ready += () =>
         {
             guard.Start(true, Handle);
             input.Clear();
@@ -40,12 +46,12 @@ internal sealed class Probe : Form
     private void RefreshState()
     {
         state.Text = $"{(guard.Active ? "FILTER ON" : "FILTER OFF")}    Clicks {clicks}    Characters {input.TextLength}";
-        start.Enabled = !guard.Active;
+        start.Enabled = !guard.Active && !arm.Enabled;
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { guard.Dispose(); close.Dispose(); }
+        if (disposing) { arm.Dispose(); guard.Dispose(); close.Dispose(); }
         base.Dispose(disposing);
     }
 }
